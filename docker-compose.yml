@@ -1,0 +1,40 @@
+name: rastabot-demo
+
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    container_name: rastabot-backend
+    ports:
+      - "4000:4000"          # backend on its own port, directly reachable
+    restart: unless-stopped
+    networks: [appnet]
+
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+    container_name: rastabot-frontend
+    ports:
+      - "8080:80"            # frontend on its own port
+    depends_on: [backend]
+    restart: unless-stopped
+    networks: [appnet]
+
+  vault:
+    image: hashicorp/vault:latest
+    container_name: rastabot-vault
+    ports:
+      - "8200:8200"            # Vault UI/API on its own port
+    environment:
+      # DEV MODE ONLY (data lost on restart). Production: file storage + unseal + AppRole.
+      VAULT_DEV_ROOT_TOKEN_ID: root-dev-token-demo
+      VAULT_DEV_LISTEN_ADDRESS: 0.0.0.0:8200
+    command: server -dev -dev-root-token-id=root-dev-token-demo
+    restart: unless-stopped
+    networks: [appnet]
+
+networks:
+  appnet:
+    driver: bridge

@@ -1,0 +1,10 @@
+{
+  "name": "rastabot-demo-backend",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "start": "node dist/server.js"
+  }
+}
