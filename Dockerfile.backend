@@ -3,15 +3,22 @@
 FROM node:24-alpine
 
 # Patch base OS packages (busybox CVEs), then install pm2.
-RUN apk upgrade --no-cache \
+RUN apk upgrade --no-cache || apk upgrade --no-cache --force-missing-repositories || true \
  && npm install -g pm2@latest npm@latest \
  && npm cache clean --force
 
 WORKDIR /app
 
+# Install production runtime deps (pg) from the lockfile, then the pre-built artifact.
+COPY backend/package.json backend/package-lock.json ./
+RUN npm ci --omit=dev && npm cache clean --force
+
 # Only the build artifact goes into the image, not the source.
 COPY backend/dist ./dist
 COPY backend/ecosystem.config.cjs ./ecosystem.config.cjs
+
+# Run as the unprivileged 'node' user baked into the base image.
+USER node
 
 ENV NODE_ENV=production PORT=4000
 EXPOSE 4000

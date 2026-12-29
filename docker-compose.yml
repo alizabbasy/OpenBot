@@ -1,15 +1,122 @@
 name: rastabot-demo
 
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
+  vault:
+    image: hashicorp/vault:latest
+    container_name: rastabot-vault
+    ports:
+      - "127.0.0.1:8200:8200"   # Vault UI/API on localhost only
+    volumes:
+      - vault-data:/vault
+      - ./vault/config.hcl:/vault/config/config.hcl:ro
+      - ./vault/entrypoint.sh:/usr/local/bin/entrypoint.sh:ro
+    entrypoint: ["sh", "/usr/local/bin/entrypoint.sh"]
+    restart: unless-stopped
+    networks: [appnet]
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID, CHOWN, DAC_OVERRIDE, FOWNER, SETPCAP, KILL]
+    deploy:
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 512M
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O-", "http://127.0.0.1:8200/v1/sys/seal-status"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+      start_period: 20s
+
+  vault-init:
+    image: hashicorp/vault:latest
+    container_name: rastabot-vault-init
+    depends_on:
+      vault:
+        condition: service_healthy
+    volumes:
+      - vault-data:/vault
+      - vault-init:/vault-init
+      - ./vault/vault-init.sh:/usr/local/bin/vault-init.sh:ro
+    secrets:
+      - db_password
+      - jwt_secret
+      - admin_password
+      - totp_secret
+    entrypoint: ["sh", "/usr/local/bin/vault-init.sh"]
+    user: "0:0"   # needs write access to the shared vault-init volume
+    restart: "no"
+    networks: [appnet]
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
+
+  db:
+    image: postgres:17-alpine
+    container_name: rastabot-db
+    environment:
+      POSTGRES_USER: rastabot
+      POSTGRES_DB: rastabot
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+    secrets:
+      - db_password
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    restart: unless-stopped
+    networks: [appnet]
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: "1.00"
+          memory: 512M
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rastabot -d rastabot"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 15s
+
   backend:
     build:
       context: .
       dockerfile: Dockerfile.backend
     container_name: rastabot-backend
     ports:
-      - "4000:4000"          # backend on its own port, directly reachable
+      - "127.0.0.1:4000:4000"   # direct API access, localhost only
+    environment:
+      VAULT_ADDR: http://vault:8200
+      VAULT_TOKEN_FILE: /vault-init/backend_token
+      DB_HOST: db
+      DB_NAME: rastabot
+      DB_USER: rastabot
+    volumes:
+      - vault-init:/vault-init:ro
+    depends_on:
+      db:
+        condition: service_healthy
+      vault-init:
+        condition: service_completed_successfully
     restart: unless-stopped
     networks: [appnet]
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 256M
+    logging: *default-logging
 
   frontend:
     build:
@@ -17,24 +124,36 @@ services:
       dockerfile: Dockerfile.frontend
     container_name: rastabot-frontend
     ports:
-      - "8080:80"            # frontend on its own port
-    depends_on: [backend]
+      - "8080:80"               # public entrypoint
+    depends_on:
+      backend:
+        condition: service_started
     restart: unless-stopped
     networks: [appnet]
-
-  vault:
-    image: hashicorp/vault:latest
-    container_name: rastabot-vault
-    ports:
-      - "8200:8200"            # Vault UI/API on its own port
-    environment:
-      # DEV MODE ONLY (data lost on restart). Production: file storage + unseal + AppRole.
-      VAULT_DEV_ROOT_TOKEN_ID: root-dev-token-demo
-      VAULT_DEV_LISTEN_ADDRESS: 0.0.0.0:8200
-    command: server -dev -dev-root-token-id=root-dev-token-demo
-    restart: unless-stopped
-    networks: [appnet]
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 128M
+    logging: *default-logging
 
 networks:
   appnet:
     driver: bridge
+
+volumes:
+  vault-data:
+  vault-init:
+  db-data:
+
+secrets:
+  db_password:
+    file: ./secrets/db_password
+  jwt_secret:
+    file: ./secrets/jwt_secret
+  admin_password:
+    file: ./secrets/admin_password
+  totp_secret:
+    file: ./secrets/totp_secret

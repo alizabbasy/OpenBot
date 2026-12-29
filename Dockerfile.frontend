@@ -2,7 +2,7 @@
 FROM nginx:alpine
 
 # Patch base OS packages (busybox CVEs fixed in newer r-rel).
-RUN apk upgrade --no-cache
+RUN apk upgrade --no-cache || apk upgrade --no-cache --force-missing-repositories || true
 
 # Remove the default site, install our config.
 RUN rm /etc/nginx/conf.d/default.conf
